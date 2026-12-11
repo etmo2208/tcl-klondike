@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Klondike Solitaire
+GenericName=Card Game
+Comment=Play the classic Klondike patience card game
+Exec=@BIN@
+Icon=tcl-klondike
+Terminal=false
+Categories=Game;CardGame;
+Keywords=solitaire;patience;cards;klondike;
+StartupNotify=false
+StartupWMClass=Klondike
+Actions=draw-three;
+
+[Desktop Action draw-three]
+Name=New Game (Draw Three)
+Exec=@BIN@ -draw 3

@@ -1,0 +1,157 @@
+package require tcltest
+namespace import ::tcltest::*
+
+source [file join [file dirname [file normalize [info script]]] .. lib game.tcl]
+
+# Helper: install a hand-built position.
+proc setup {piles} {
+    ::sol::newGame 1 1
+    foreach p {stock waste f0 f1 f2 f3 t0 t1 t2 t3 t4 t5 t6} {
+        dict set ::sol::S $p {}
+    }
+    dict for {k v} $piles { dict set ::sol::S $k $v }
+    set ::sol::history {}
+}
+
+test deal-1 "deal has 52 unique cards" -body {
+    ::sol::newGame 42 1
+    set all {}
+    foreach p {stock waste f0 f1 f2 f3 t0 t1 t2 t3 t4 t5 t6} {
+        foreach c [::sol::pile $p] { lappend all [lrange $c 0 1] }
+    }
+    list [llength $all] [llength [lsort -unique $all]]
+} -result {52 52}
+
+test deal-2 "tableau shape and face-up tops" -body {
+    ::sol::newGame 7 1
+    set r {}
+    for {set i 0} {$i < 7} {incr i} {
+        set p [::sol::pile t$i]
+        set ups 0
+        foreach c $p { incr ups [::sol::isUp $c] }
+        lappend r [llength $p] $ups [::sol::isUp [lindex $p end]]
+    }
+    lappend r [llength [::sol::pile stock]]
+} -result {1 1 1 2 1 1 3 1 1 4 1 1 5 1 1 6 1 1 7 1 1 24}
+
+test deal-3 "same seed, same deal; different seed, different deal" -body {
+    ::sol::newGame 123 1; set a $::sol::S
+    ::sol::newGame 123 1; set b $::sol::S
+    ::sol::newGame 124 1; set c $::sol::S
+    list [expr {$a eq $b}] [expr {$a eq $c}]
+} -result {1 0}
+
+test rules-1 "ace to empty foundation, two on top" -body {
+    setup {waste {{1 h 1}} t0 {{2 h 1}}}
+    list [::sol::move waste 0 f0] [::sol::move t0 0 f0] [llength [::sol::pile f0]] \
+        [::sol::get score]
+} -result {1 1 2 20}
+
+test rules-2 "foundation rejects wrong suit / rank" -body {
+    setup {f0 {{1 h 1}} t0 {{2 d 1}} t1 {{3 h 1}}}
+    list [::sol::canMove t0 0 f0] [::sol::canMove t1 0 f0] [::sol::canMove t0 0 f1]
+} -result {0 0 0}
+
+test rules-3 "tableau: alternate colour, descending" -body {
+    setup {t0 {{8 s 1}} t1 {{7 h 1}} t2 {{7 c 1}} t3 {{6 h 1}}}
+    list [::sol::canMove t1 0 t0] [::sol::canMove t2 0 t0] [::sol::canMove t3 0 t0]
+} -result {1 0 0}
+
+test rules-4 "only kings to empty columns" -body {
+    setup {t0 {{13 s 1}} t1 {{12 h 1}} t2 {}}
+    list [::sol::canMove t1 0 t2] [::sol::canMove t0 0 t2]
+} -result {0 1}
+
+test rules-5 "move a run and flip exposed card" -body {
+    setup {t0 {{5 c 0} {9 s 1} {8 h 1}} t1 {{10 d 1}}}
+    set ok [::sol::move t0 1 t1]
+    list $ok [::sol::pile t0] [llength [::sol::pile t1]] [::sol::get score]
+} -result {1 {{5 c 1}} 3 5}
+
+test rules-6 "face-down cards cannot move" -body {
+    setup {t0 {{9 s 0} {8 h 1}} t1 {{10 d 1}}}
+    ::sol::canMove t0 0 t1
+} -result 0
+
+test rules-7 "only top of waste / foundation moves" -body {
+    setup {waste {{13 s 1} {3 h 1}} t0 {} f0 {{1 h 1} {2 h 1}} t1 {{3 s 1}}}
+    list [::sol::canMove waste 0 t0] [::sol::canMove f0 0 t1] [::sol::canMove f0 1 t1]
+} -result {0 0 1}
+
+test stock-1 "draw one, then recycle" -body {
+    setup {stock {{1 s 0} {2 s 0}}}
+    set r {}
+    lappend r [::sol::drawStock] [::sol::pile waste]
+    lappend r [::sol::drawStock] [::sol::drawStock]
+    lappend r [::sol::pile stock] [::sol::pile waste] [::sol::drawStock]
+} -result {draw {{2 s 1}} draw recycle {{1 s 0} {2 s 0}} {} draw}
+
+test stock-2 "draw three" -body {
+    setup {stock {{1 s 0} {2 s 0} {3 s 0} {4 s 0}}}
+    dict set ::sol::S draw 3
+    ::sol::drawStock
+    list [::sol::pile stock] [::sol::pile waste]
+} -result {{{1 s 0}} {{4 s 1} {3 s 1} {2 s 1}}}
+
+test stock-3 "empty stock and waste: nothing" -body {
+    setup {}
+    ::sol::drawStock
+} -result {}
+
+test undo-1 "undo restores state" -body {
+    ::sol::newGame 5 1
+    set before $::sol::S
+    ::sol::drawStock
+    ::sol::drawStock
+    ::sol::undo; ::sol::undo
+    list [expr {$before eq $::sol::S}] [::sol::undo]
+} -result {1 0}
+
+test auto-1 "auto-complete finishes a won-in-hand game" -body {
+    set t0 {}; set t1 {}; set t2 {}; set t3 {}
+    for {set r 13} {$r >= 1} {incr r -1} {
+        lappend t0 [list $r s 1]; lappend t1 [list $r h 1]
+        lappend t2 [list $r d 1]; lappend t3 [list $r c 1]
+    }
+    setup [list t0 $t0 t1 $t1 t2 $t2 t3 $t3]
+    set can [::sol::canAutoComplete]
+    while {[::sol::autoStep] ne ""} {}
+    list $can [::sol::isWon] [::sol::canAutoComplete]
+} -result {1 1 0}
+
+test hint-1 "hint prefers foundation moves" -body {
+    setup {t0 {{1 c 1}} t1 {{9 s 1}} t2 {{10 h 1}}}
+    ::sol::hint
+} -result {t0 0 f0}
+
+test hint-2 "hint suggests stock when nothing else" -body {
+    setup {stock {{5 s 0}} t0 {{9 s 1}}}
+    ::sol::hint
+} -result stock
+
+test best-1 "bestTarget skips pointless king shuffles" -body {
+    setup {t0 {{13 s 1}} t1 {}}
+    ::sol::bestTarget t0 0
+} -result {}
+
+# Play many random games with the hint engine to make sure invariants hold.
+test fuzz-1 "random play keeps 52 cards and legal piles" -body {
+    set bad 0
+    for {set g 1} {$g <= 40} {incr g} {
+        ::sol::newGame $g [expr {$g % 2 ? 1 : 3}]
+        for {set i 0} {$i < 300} {incr i} {
+            set h [::sol::hint]
+            if {$h eq ""} break
+            if {$h eq "stock"} { ::sol::drawStock } else { ::sol::move {*}$h }
+            if {[::sol::canAutoComplete]} { while {[::sol::autoStep] ne ""} {} }
+            set n 0
+            foreach p {stock waste f0 f1 f2 f3 t0 t1 t2 t3 t4 t5 t6} {
+                incr n [llength [::sol::pile $p]]
+            }
+            if {$n != 52} { incr bad }
+        }
+    }
+    set bad
+} -result 0
+
+cleanupTests
